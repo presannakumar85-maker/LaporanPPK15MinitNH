@@ -527,7 +527,7 @@
         </div>
 
         <details class="rounded-2xl bg-emerald-50/90 border border-forest-800/20 p-4 text-xs">
-          <summary class="font-extrabold text-forest-950 cursor-pointer">Kod Google Apps Script (Code.gs) — Auto-Rekod Sheet &amp; Simpan PDF ke Drive</summary>
+          <summary class="font-extrabold text-forest-950 cursor-pointer">Kod Google Apps Script (Code.gs) — Auto-Rekod Sheet, Simpan PDF ke Drive &amp; Semak Kata Laluan Server</summary>
           <div class="flex justify-end mt-2 mb-2">
             <button type="button" onclick="copyCodeGs()" class="btn-apple px-3 py-1 rounded-lg bg-forest-950 text-gold-400 text-[11px] font-bold">Salin Code.gs</button>
           </div>
@@ -552,11 +552,25 @@ function doPost(e) {
   return ContentService.createTextOutput(JSON.stringify({ ok: true, pdfUrl })).setMimeType(ContentService.MimeType.JSON);
 }
 
-function doGet() {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  const sheet = ss.getSheetByName('Laporan');
-  const rows = sheet ? sheet.getDataRange().getValues() : [];
-  return ContentService.createTextOutput(JSON.stringify({ rows })).setMimeType(ContentService.MimeType.JSON);
+function doGet(e) {
+  const action = (e && e.parameter && e.parameter.action || '').trim();
+  const pass = (e && e.parameter && e.parameter.pass || '').trim();
+  const realPass = PropertiesService.getScriptProperties().getProperty('ADMIN_PASSWORD');
+
+  if (action === 'verify' || action === 'getReports') {
+    if (!pass || !realPass || pass !== realPass) {
+      return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unauthorized' })).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (action === 'verify') {
+      return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+    }
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    const sheet = ss.getSheetByName('Laporan');
+    const rows = sheet ? sheet.getDataRange().getValues() : [];
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, rows })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Invalid action' })).setMimeType(ContentService.MimeType.JSON);
 }</pre>
         </details>
       </div>
@@ -606,7 +620,7 @@ function doGet() {
       <p id="adminErrorText" class="hidden text-xs font-bold text-red-600">Kata laluan tidak sah.</p>
       <div class="flex justify-end gap-2">
         <button type="button" onclick="closeAdminModal()" class="btn-apple px-4 py-2 rounded-xl bg-emerald-50 text-forest-950 text-xs font-bold">Batal</button>
-        <button type="button" onclick="verifyAdminPassword()" class="btn-apple px-5 py-2 rounded-xl bg-forest-950 text-gold-400 text-xs font-bold">Masuk</button>
+        <button type="button" id="adminLoginBtn" onclick="verifyAdminPassword()" class="btn-apple px-5 py-2 rounded-xl bg-forest-950 text-gold-400 text-xs font-bold">Masuk</button>
       </div>
     </div>
   </div>
@@ -700,10 +714,10 @@ function doGet() {
   </div>
 
   <script>
-    const ADMIN_PASSWORD_HASH = 'SJKTNH123';
     const PRIMARY_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1VTTvH5k58hkv3AYs-ILTFPKLpgQnxCb17S6LfiPQdRE/edit?usp=sharing';
     const DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz_UNd43k6VlKnXG81Fb__quZNRawUNpc2_bAycEBI7vtrMDdFghw4RRhdzOZCWliGjhg/exec';
     const DRIVE_FOLDER_ID = '1hmGQ7lCHefFgP69ndakDMl0WVK3eLvUc';
+    const SESSION_ADMIN_TOKEN = 'ppk_admin_token';
     const STORAGE_REPORTS = 'sjktnh_ppk_reports_v6';
     const STORAGE_EXCLUSIONS = 'sjktnh_ppk_exclusions_v6';
     const STORAGE_WEEK_HOLIDAYS = 'sjktnh_ppk_week_holidays_v1';
@@ -1454,20 +1468,51 @@ function doGet() {
       document.getElementById('adminModal').classList.add('hidden');
     }
 
-    function verifyAdminPassword() {
-      const val = document.getElementById('adminPasswordInput').value;
-      if (val === ADMIN_PASSWORD_HASH) {
-        isAdminUnlocked = true;
-        document.getElementById('navLockBtn').classList.remove('hidden');
-        closeAdminModal();
-        switchView('admin');
-        showToast('Log masuk admin berjaya.');
-      } else {
-        document.getElementById('adminErrorText').classList.remove('hidden');
+    async function verifyAdminPassword() {
+      const inputEl = document.getElementById('adminPasswordInput');
+      const errEl = document.getElementById('adminErrorText');
+      const btn = document.getElementById('adminLoginBtn');
+      const val = (inputEl.value || '').trim();
+      if (!val) {
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      const url = localStorage.getItem(STORAGE_SHEET_URL) || DEFAULT_APPS_SCRIPT_URL;
+      const origText = btn ? btn.textContent : 'Masuk';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Menyemak...';
+      }
+      errEl.classList.add('hidden');
+
+      try {
+        const res = await fetch(`${url}?action=verify&pass=${encodeURIComponent(val)}`);
+        const data = await res.json();
+        if (data && data.ok) {
+          sessionStorage.setItem(SESSION_ADMIN_TOKEN, val);
+          isAdminUnlocked = true;
+          document.getElementById('navLockBtn').classList.remove('hidden');
+          closeAdminModal();
+          switchView('admin');
+          showToast('Log masuk admin berjaya.');
+        } else {
+          errEl.textContent = 'Kata laluan tidak sah.';
+          errEl.classList.remove('hidden');
+        }
+      } catch (err) {
+        errEl.textContent = 'Gagal menyambung ke server pengesahan.';
+        errEl.classList.remove('hidden');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
       }
     }
 
     function lockAdmin() {
+      sessionStorage.removeItem(SESSION_ADMIN_TOKEN);
       isAdminUnlocked = false;
       document.getElementById('navLockBtn').classList.add('hidden');
       switchView('form');
@@ -1736,8 +1781,8 @@ function doGet() {
           <td class="px-3 py-2.5 font-bold text-forest-950">${escapeHtml(r.namaKelas)}</td>
           <td class="px-3 py-2.5 text-xs">${escapeHtml(r.namaGuru)}</td>
           <td class="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
-            <button type="button" onclick="editReport('${r.id}')" class="px-2.5 py-1 rounded-lg bg-gold-400/35 text-forest-950 text-xs font-bold">Edit</button>
-            <button type="button" onclick="deleteReport('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 text-xs font-bold">Padam</button>
+            <button type="button" onclick="editReport('${escapeAttr(r.id)}')" class="px-2.5 py-1 rounded-lg bg-gold-400/35 text-forest-950 text-xs font-bold">Edit</button>
+            <button type="button" onclick="deleteReport('${escapeAttr(r.id)}')" class="px-2.5 py-1 rounded-lg bg-red-100 text-red-700 text-xs font-bold">Padam</button>
           </td>
         </tr>
       `).join('');
@@ -1857,13 +1902,14 @@ function doGet() {
 
     async function testGoogleSheetConnection() {
       const url = (document.getElementById('sheetUrlInput').value || '').trim() || DEFAULT_APPS_SCRIPT_URL;
+      const pass = sessionStorage.getItem(SESSION_ADMIN_TOKEN) || '';
       try {
-        const res = await fetch(url);
+        const res = await fetch(`${url}?action=getReports&pass=${encodeURIComponent(pass)}`);
         const text = await res.text();
         if (text.includes('rows')) {
           showToast('BERJAYA! Web App Google Apps Script boleh dihubungi.');
         } else {
-          showToast('Ralat: Web App tidak memulangkan data JSON. Semak Deploy > Anyone.');
+          showToast('Ralat: Web App tidak memulangkan data JSON. Semak Deploy & kata laluan.');
         }
       } catch (err) {
         showToast('Gagal hubungi Web App. Semak akses "Anyone" pada Google Apps Script.');
@@ -1872,15 +1918,15 @@ function doGet() {
 
     async function fetchFromGoogleSheet() {
       const url = localStorage.getItem(STORAGE_SHEET_URL) || DEFAULT_APPS_SCRIPT_URL;
-      if (!url) {
+      const pass = sessionStorage.getItem(SESSION_ADMIN_TOKEN);
+      if (!url || !pass) {
         refreshSheetEmbed();
-        showToast('Paparan Google Sheet dimuat semula.');
         return;
       }
       try {
-        const res = await fetch(url);
+        const res = await fetch(`${url}?action=getReports&pass=${encodeURIComponent(pass)}`);
         const json = await res.json();
-        if (Array.isArray(json.rows) && json.rows.length > 1) {
+        if (json && json.ok && Array.isArray(json.rows) && json.rows.length > 1) {
           const parsed = json.rows.slice(1).map((row, idx) => ({
             id: row[0] || `GS-${idx}`,
             tarikh: row[2] || '',
